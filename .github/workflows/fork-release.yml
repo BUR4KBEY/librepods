@@ -1,0 +1,69 @@
+name: Fork release
+
+# Fork-only: builds the signed FOSS APK on GitHub-hosted runners and publishes
+# it as a GitHub release for ObtainX. Push a tag like v1.0.4-fork.1 to run it.
+on:
+  push:
+    tags:
+      - 'v*-fork.*'
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GRADLE_OPTS: '-Dorg.gradle.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC" -Dkotlin.daemon.jvm.options="-Xmx3g,-XX:+UseParallelGC" -Dorg.gradle.workers.max=4'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: zulu
+          java-version: 21
+
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+
+      - name: Install NDK
+        run: sdkmanager "ndk;30.0.14904198"
+
+      - name: Write signing config
+        env:
+          RELEASE_KEYSTORE_FILE: ${{ secrets.RELEASE_KEYSTORE_FILE }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          # An unsigned APK can't be installed, so fail early instead.
+          for v in RELEASE_KEYSTORE_FILE RELEASE_STORE_PASSWORD RELEASE_KEY_ALIAS RELEASE_KEY_PASSWORD; do
+            [ -n "${!v}" ] || { echo "::error::secret $v is not set"; exit 1; }
+          done
+          echo "$RELEASE_KEYSTORE_FILE" | base64 --decode > android/release.keystore
+          cat > android/local.properties <<EOF
+          RELEASE_STORE_FILE=../release.keystore
+          RELEASE_STORE_PASSWORD=$RELEASE_STORE_PASSWORD
+          RELEASE_KEY_ALIAS=$RELEASE_KEY_ALIAS
+          RELEASE_KEY_PASSWORD=$RELEASE_KEY_PASSWORD
+          EOF
+
+      - name: Build
+        working-directory: android
+        run: ./gradlew :app:assembleFossRelease
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          APK="LibrePods-FOSS-${TAG}-release.apk"
+          cp android/app/build/outputs/apk/foss/release/app-foss-release.apk "$APK"
+          APKSIGNER="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner"
+          "$APKSIGNER" verify --print-certs "$APK"
+          gh release create "$TAG" "$APK" \
+            --verify-tag \
+            --title "$TAG" \
+            --notes "Upstream ${TAG%%-fork.*} plus the fork fixes on the \`release\` branch of ${GITHUB_REPOSITORY}."
