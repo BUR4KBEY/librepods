@@ -12,6 +12,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # Both are needed by actions/attest to sign the APK's build provenance.
+      id-token: write
+      attestations: write
     env:
       GRADLE_OPTS: '-Dorg.gradle.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC" -Dkotlin.daemon.jvm.options="-Xmx3g,-XX:+UseParallelGC" -Dorg.gradle.workers.max=4'
     steps:
@@ -54,16 +57,28 @@ jobs:
         working-directory: android
         run: ./gradlew :app:assembleFossRelease
 
-      - name: Publish release
+      - name: Prepare APK
         env:
-          GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
           APK="LibrePods-FOSS-${TAG}-release.apk"
           cp android/app/build/outputs/apk/foss/release/app-foss-release.apk "$APK"
           APKSIGNER="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner"
           "$APKSIGNER" verify --print-certs "$APK"
-          gh release create "$TAG" "$APK" \
+
+      # Attest before publishing. ObtainX caches an "Unverified Build" result
+      # for a version, so the attestation must exist when the release appears.
+      - name: Attest build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: LibrePods-FOSS-${{ github.ref_name }}-release.apk
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" "LibrePods-FOSS-${TAG}-release.apk" \
             --verify-tag \
             --title "$TAG" \
             --notes "Upstream ${TAG%%-fork.*} plus the fork fixes on the \`release\` branch of ${GITHUB_REPOSITORY}."
